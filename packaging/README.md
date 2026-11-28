@@ -212,15 +212,17 @@ echo '密码' | dav login https://nas/dav/team/docs --user alice --password-stdi
 | 动作 | 命令 | 状态变化 | 凭证 |
 |---|---|---|---|
 | 登录 | `dav login` | 激活该账号 | 写入 |
-| 切换 | `dav use <名字>` | 从原账号切到目标账号，之后只走目标账号 | 不变 |
-| 退出 | `dav logout` | 变为「无账号状态」 | **保留** |
+| 切换 | `dav use <名字>` | 切到目标账号，原账号**自动退出登录态** | 不变 |
+| 退出 | `dav logout` / `dav logout --all` | 变为「无账号状态」 | **保留** |
 | 删除 | `dav remove <名字>` | 账号消失 | 清除 |
+
+本工具是**单账号登录模型**：同一时刻最多一个账号处于登录态。因此 `logout`（退出当前）和 `logout --all`（退出所有账号的登录态）效果相同，都是清空激活状态；`--all` 用于明确表达"全部退出"的意图，输出会列出所有账号并说明均未激活。
 
 几条明确的行为保证：
 
-1. **状态是锁定的**。`dav use <名字>` 之后，新开的终端、新的进程都只在该账号下执行，不会漂移到别的账号。
-2. **退出后不接管**。`dav logout` 之后不会自动挑一个账号顶上，任何联网命令都报 `no_active_user`，逼你明确选择。
-3. **退出 ≠ 删除**。退出只是断开激活，`dav use` 列表里账号还在，切回来不用重新输密码。
+1. **切换即顶替，旧账号自动退出**。`dav use <名字>` 之后，原账号立即失去登录态，新开的终端、新的进程都只在目标账号下执行，不会有两个账号同时激活。
+2. **退出后不接管**。`dav logout` / `dav logout --all` 之后不会自动挑一个账号顶上，任何联网命令都报 `no_active_user`，逼你明确选择。
+3. **退出 ≠ 删除**。退出只是断开激活，`dav use` 列表里账号和凭证都还在，切回来不用重新输密码。只有 `dav remove` 才真正删除账号资料。
 4. **删除激活中的账号**，状态变为「无激活」，同样不自动接管剩余的账号。
 
 多会话并行时，各自 `export DAV_PROFILE=<名字>` 锁定，避免互相覆盖全局状态：
@@ -253,6 +255,7 @@ DAV_PROFILE=客户A dav ls     # 这个进程只用客户A
 ```json
 {
   "active": "nas-alice",
+  "login_status": "nas-alice",
   "count": 2,
   "accounts": [
     { "name": "nas-alice",      "server": "https://nas/dav/", "root": "/",
@@ -262,11 +265,12 @@ DAV_PROFILE=客户A dav ls     # 这个进程只用客户A
       "user": "alice", "auth": "basic", "active": false,
       "label": "alice@nas/team", "credential_stored": true }
   ],
-  "message": "当前激活账号: nas-alice（alice@nas，工作根 /）"
+  "message": "当前登录状态：nas-alice（alice@nas，工作根 /）"
 }
 ```
 
-- `active` 是当前激活的账号名，未激活时为 `null`；`accounts` 里恰好一条 `active: true`。
+- `login_status` 直接回答「现在登录的是谁」：**有登录时是账号名，一个都没登录时是 `无`**（零账号、或退出登录后都是 `无`）。`dav use`（不带参数）输出同样的字段。
+- `active` 是当前激活的账号名，未激活时为 `null`；`accounts` 里恰好一条 `active: true`。两者保留不变，供 AI 用 `null` 判断未登录。
 - `label` 是给人看的标识：`alice@nas` 和 `bob@nas` 是不同的人，`alice@nas` 和 `alice@nas/team` 是同一个人的两个目录。
 - `credential_stored` 表示本地是否存了凭证（bearer 账号串 token 时也能看出来）。
 - 未激活时 `dav whoami` 会额外返回 `account_details`，把「账号名 → `alice@nas 工作根 /team`」列清楚，可直接拿去 `dav use`。
@@ -278,7 +282,7 @@ DAV_PROFILE=客户A dav ls     # 这个进程只用客户A
 3. **删除分两级**：`rm` 只删文件，遇到目录会报错并提示改用 `rmdir`；`rmdir` 默认只删空目录，非空必须显式 `--recursive`。
 4. **不静默覆盖**：上传遇到远端同名文件、下载遇到本地同名文件，都要求显式 `--force`。
 5. **下载不留半截文件**：先写临时文件，成功后才改名；覆盖已有文件时，下载失败也不会损坏原文件。下载中被 Ctrl-C 打断，临时文件也会被清掉。
-6. **凭证落地权限 0600**，配置文件目录 0700；`--verbose` 日志不打印认证头。
+6. **凭证落地权限 0600**，配置文件在技能目录内（与二进制同目录）；`--verbose` 日志不打印认证头。
 7. **并发安全**：配置的「读-改-写」有文件锁保护，多个进程同时 `login` / `use` / `remove` 不会互相覆盖、丢账号。锁是 O_EXCL 实现的，进程崩溃留下的陈旧锁会在 20 秒后被接管，不会把工具永久锁死。
 8. **断线不重试不可重放的请求体**：从标准输入上传时请求体只能读一次，网络中断会直接报错让你重传，绝不会把「剩下的那半段」当成完整文件发上去。
 9. **安装时不执行来历不明的二进制**：自检只运行「属于当前用户、且带可执行位」的目标文件。
@@ -351,4 +355,4 @@ Linux 上直接替换没问题；Windows 上目标被占用时会提示「关闭
 也可以先 `dav uninstall` 再安装。
 
 **配置文件在哪?**
-Linux `~/.config/dav/config.json`，Windows `%APPDATA%\dav\config.json`。删掉即登出，或 `dav uninstall --purge`。
+在**技能目录内**，与二进制和 `SKILL.md` 同目录的 `config.json`（不读写系统配置目录）。这让技能自包含：拷走整个目录，账号也跟着走。`dav whoami` 的 `config_file` 字段会显示确切路径。删掉该文件即登出（下次需重新 login），或用 `dav uninstall --purge` 连同账号配置一起清理。高级用法可用环境变量 `DAV_CONFIG_DIR` 覆盖配置目录。

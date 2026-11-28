@@ -3,7 +3,7 @@
 单文件二进制，无任何运行时依赖（不需要 Python、Node、rclone）。
 配合 `SKILL.md` 使用，AI 可直接登录网盘、列目录、上传、下载、删除文件与目录。
 
-- 版本：1.3.2
+- 版本：1.0.0
 - 平台：Linux x64 / Windows x64
 - 二进制：静态编译，约 6 MB
 
@@ -70,87 +70,65 @@ $ dav install
 | 不知道 / 想给多个 agent 共用 | `~/.dav`（中立位置，任何 agent 都能读） |
 | 企业批量部署 | 任意绝对路径，如 `/opt/skills/webdav` |
 
-### 命令入口（可关闭）
+### 解压即用
 
-技能目录内的二进制才是真身，命令入口只是让终端里少打几个字：
+发布包里**只有三样东西**：二进制、`SKILL.md`、本文档。没有安装脚本，也不需要安装：
 
-| 平台 | 默认行为 |
-|---|---|
-| Linux | 在 PATH 里第一个**用户级** `bin` 目录建符号链接（通常是 `~/.local/bin/dav`），指向技能目录内二进制 |
-| Windows | **默认什么都不改**；加 `--add-path` 才把技能目录写入用户级 PATH |
-
-**默认不修改系统 PATH、不创建系统级目录。** 想完全不碰用户 bin：
-
-```bash
-dav install --skill-dir <目录> --no-path      # 或 DAV_BIN_DIR=- dav install
-```
-
-想指定入口位置：`--bin-dir /opt/bin`。
+- AI 技能调用的是**技能目录内的那个二进制**，与 PATH、软链、系统目录无关。
+- 把整个目录拷到任意一个 agent 的技能目录下即可用；目录搬到哪，账号配置就跟到哪（配置就存在二进制同目录）。
 
 ### Linux x64
 
 ```bash
-tar -xzf dav-linux-x64-1.3.2.tar.gz
-cd dav-linux-x64-1.3.2
-./install.sh --skill-dir ~/.dav
+tar -xzf dav-linux-x64-1.0.0.tar.gz
+mv dav-linux-x64-1.0.0 <你的 agent 技能目录>/webdav
 ```
+
+确认能跑：`./<你的 agent 技能目录>/webdav/dav --version`
+
+若解压后丢失可执行位（Windows 上解压再拷进来常见），补一句 `chmod +x <目录>/dav`。
 
 ### Windows x64
 
 ```powershell
-Expand-Archive dav-windows-x64-1.3.2.zip -DestinationPath .
-cd dav-windows-x64-1.3.2
-.\install.ps1 -SkillDir "$env:USERPROFILE\.dav"
+Expand-Archive dav-windows-x64-1.0.0.zip -DestinationPath .
+# 把 dav-windows-x64-1.0.0 整个目录移到你的 agent 技能目录即可
 ```
 
-若提示「无法加载文件，未对文件进行数字签名」：
+确认能跑：`& "<你的 agent 技能目录>\webdav\dav.exe" --version`
 
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\install.ps1 -SkillDir "$env:USERPROFILE\.dav"
+### 账号配置在哪
+
+配置 `config.json` 与锁文件 `.lock` 就写在**二进制所在目录**（即技能目录）：
+
+| 动作 | 命令 | 凭证 |
+|---|---|---|
+| 登录 | `dav login` | 写入并激活 |
+| 查看当前登录 | `dav list` / `dav whoami` | — |
+| 切换 | `dav use <名字>` | 保留，旧账号自动退出激活 |
+| 退出登录 | `dav logout` / `dav logout --all` | **保留** |
+| 删除账号 | `dav remove <名字>` | 清除 |
+
+切换技能目录 = 换一套账号；同一份二进制拷到两个目录，两份账号完全隔离。
+
+### 可选：内置的 install / uninstall 子命令
+
+二进制里保留了 `dav install` / `dav uninstall`，用于自动化脚本把技能**部署到指定目录**（会一并写入内置的 `SKILL.md`、可选建命令入口）。手工使用时**完全不必调用**——解压拷目录已经够用。
+
+```bash
+./dav install --skill-dir <目录> --dry-run   # 先看会做什么
+./dav install --skill-dir <目录>             # 部署到指定技能目录
+./dav uninstall --skill-dir <目录>           # 删二进制与 SKILL.md，保留账号配置
+./dav uninstall --skill-dir <目录> --purge   # 连同账号配置与凭证一起删
 ```
 
-### 环境变量（便于 agent 工作台自动化）
+卸载只删自己放进去的文件，目录里其他东西一律不动；不会碰账号以外的用户文件。
 
 | 变量 | 作用 |
 |---|---|
 | `DAV_SKILL_DIR` | 技能目录，等价于 `--skill-dir` |
 | `DAV_BIN_DIR` | 命令入口目录；设为 `-` 表示不建入口 |
-
-```bash
-export DAV_SKILL_DIR=/opt/agent/skills/webdav
-export DAV_BIN_DIR=-
-dav install
-```
-
-### 安装做了什么
-
-1. 创建技能目录，把**当前正在运行的二进制**复制进去（不从网络下载，版本必然一致）；
-2. 把**编进二进制里的** `SKILL.md` 写到同目录——文档与实现永远同版本；
-   若目标位置已有别的内容不同的 `SKILL.md`，会覆盖并在 `actions` 里如实说明；
-3. 建可选命令入口（见上表）；
-4. 跑一次 `dav --version` 自检，确认装好的文件真能执行。
-
-### 升级与卸载
-
-重复执行安装就是升级：先写临时文件再原子改名，中途失败不会留下半个二进制；
-账号配置和凭证完全不受影响。
-
-```bash
-dav uninstall --skill-dir <目录>            # 删二进制与 SKILL.md，保留账号配置
-dav uninstall --skill-dir <目录> --purge    # 连同账号配置与凭证一起删
-```
-
-卸载只删自己放进去的两个文件，目录里其他东西一律不动；目录空了才会一并删掉。
-
-### 手动安装（不用脚本）
-
-```bash
-./dav install --skill-dir <目录> --dry-run   # 先看会做什么
-./dav install --skill-dir <目录>             # 与 ./install.sh 等价
-```
-
-`install.sh` / `install.ps1` 只是薄封装，真正的逻辑在二进制里。
+| `DAV_CONFIG_DIR` | 覆盖配置文件目录（测试/高级用法） |
 
 ---
 

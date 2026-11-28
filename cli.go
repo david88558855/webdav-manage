@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-const version = "1.3.2"
+const version = "1.0.0"
 
 const usageText = `dav %s —— 给 AI 使用的通用 WebDAV 客户端
 

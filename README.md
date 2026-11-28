@@ -1,6 +1,6 @@
 # dav — 给 AI 用的通用 WebDAV 客户端
 
-一个静态编译的单文件命令行工具，让 AI（以及人）通过 JSON 接口读写 WebDAV 网盘：登录、列目录、上传、下载、删除文件与目录。当前版本 **1.3.2**，面向 **Linux x64** 与 **Windows x64** 两个平台。
+一个静态编译的单文件命令行工具，让 AI（以及人）通过 JSON 接口读写 WebDAV 网盘：登录、列目录、上传、下载、删除文件与目录。当前版本 **1.0.0**，面向 **Linux x64** 与 **Windows x64** 两个平台。
 
 纯 Go 标准库实现，**零第三方依赖**，不需要 Python / Node / rclone，也不需要系统 keyring。
 
@@ -71,7 +71,7 @@ echo '密码' | ./dav login https://nas.example.com/dav/team/docs --user alice -
 | `install.go` | 安装/卸载技能、命令入口、Windows 用户 PATH 注册表操作 |
 | `owner_unix.go` / `owner_windows.go` | 文件属主校验的平台实现（`!windows` / `windows` 构建标签） |
 | `skill/SKILL.md` | 面向 AI 的技能文档，通过 `go:embed` 编入二进制 |
-| `packaging/` | 发布包的 `install.sh` / `install.ps1` 与用户说明 |
+| `packaging/` | 发布包用户说明（`README.md`）；发布包只含二进制 + `SKILL.md` + 本文档，解压即用 |
 | `mkpkg.sh` | 构建 linux-x64 / windows-x64 两个发布包 |
 
 辅助文件 `*_test.go` 与 `*.sh` 见「测试」一节。
@@ -174,7 +174,7 @@ Go 测试用 `httptest` 起假服务端，覆盖认证头、状态码映射、�
 
 > **测试隔离**：`config_test.go` 的 `withTempConfig` 用 `t.Setenv("DAV_CONFIG_DIR", t.TempDir())` 把配置指到临时目录，测试结束自动恢复。因此测试既不污染用户真实配置，也不会在 Windows 上因 `%AppData%` 与 `HOME` 无关而失败——配置文件默认跟随二进制所在的技能目录，与系统配置目录彻底解耦。
 
-### 本机验证基线（1.3.2）
+### 本机验证基线（1.0.0）
 
 - `go vet ./...`、`go build ./...` 通过
 - Linux x64 与 Windows x64 交叉编译成功
@@ -220,4 +220,4 @@ Go 测试用 `httptest` 起假服务端，覆盖认证头、状态码映射、�
 
 ## 十、许可与状态
 
-项目版本 1.3.2，非 git 仓库（源码以目录形式分发）。权限制约：仅支持上述两个 64 位平台，无 macOS / ARM 构建目标。
+项目版本 1.0.0，非 git 仓库（源码以目录形式分发）。权限制约：仅支持上述两个 64 位平台，无 macOS / ARM 构建目标。

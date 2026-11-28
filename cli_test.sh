@@ -10,6 +10,10 @@ ROOT=$(mktemp -d)
 trap 'rm -rf "$ROOT"' EXIT
 export HOME="$ROOT/home"
 mkdir -p "$HOME"
+# 配置跟随二进制所在的技能目录。显式指到临时目录做隔离，
+# 既不污染使用者真实配置，也让各用例状态互不干扰。
+export DAV_CONFIG_DIR="$ROOT/config"
+mkdir -p "$DAV_CONFIG_DIR"
 
 pass() { OK=$((OK + 1)); echo "  PASS $1"; }
 failcase() { BAD=$((BAD + 1)); echo "  FAIL $1"; shift; for l in "$@"; do echo "        $l"; done; }
@@ -121,9 +125,11 @@ for args in "ls --depth 9" "up a.txt b.txt c.txt" "rm" "get nosucharg1 nosucharg
 done
 
 echo "== 12. dav list：列账号，零账号也算成功 =="
-# 全新 HOME，确保零账号
+# 全新的空配置目录，确保零账号
 export HOME="$ROOT/emptyhome"
 mkdir -p "$HOME"
+export DAV_CONFIG_DIR="$ROOT/emptyconfig"
+mkdir -p "$DAV_CONFIG_DIR"
 out=$("$DAV" list 2>/dev/null)
 is_json "$out" && pass "零账号时 list 输出合法 JSON" || failcase "零账号时 list 输出合法 JSON" "$out"
 [ "$(dget "$out" "d['count']")" = "0" ] && pass "零账号时 count=0" || failcase "零账号时 count=0" "$out"

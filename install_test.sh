@@ -139,14 +139,14 @@ has "$out" "已覆盖原有的 SKILL.md" && pass "提示发生了覆盖" || fail
 has "$(cat "$H6/a/skills/webdav/SKILL.md")" "WebDAV 网盘操作" \
   && pass "内容已更新为当前版本" || failcase "内容已更新为当前版本"
 
-echo "== 11. 卸载：删技能文件、保账号配置"
-mkdir -p "$H/.config/dav"
-printf '%s' '{"current":"x","profiles":{"x":{"url":"http://h/","root":"/","auth":"basic"}}}' > "$H/.config/dav/config.json"
+echo "== 11. 卸载：删技能文件、保账号配置（配置与技能同目录）"
+# 配置跟随运行中的二进制所在目录，这里运行的是 $SD/dav，故配置在 $SD/config.json
+printf '%s' '{"current":"x","profiles":{"x":{"url":"http://h/","root":"/","auth":"basic"}}}' > "$SD/config.json"
 out=$(HOME="$H" PATH="$(binpath "$H")" "$SD/dav" uninstall --skill-dir "$SD" 2>/dev/null)
 { [ ! -e "$SD/dav" ] && [ ! -e "$SD/SKILL.md" ]; } && pass "二进制与 SKILL.md 已删除" || failcase "二进制与 SKILL.md 已删除" "$out"
 [ ! -e "$H/.local/bin/dav" ] && pass "命令入口已清理" || failcase "命令入口已清理" "$out"
-[ -f "$H/.config/dav/config.json" ] && pass "账号配置保留" || failcase "账号配置保留"
-[ ! -e "$SD" ] && pass "空目录已移除" || failcase "空目录已移除" "$(ls -A "$SD" 2>/dev/null)"
+[ -f "$SD/config.json" ] && pass "账号配置保留（仍在技能目录）" || failcase "账号配置保留" "$out"
+[ -d "$SD" ] && pass "技能目录保留（因配置还在，不整目录删除）" || failcase "技能目录保留" "$out"
 [ "$(json_get "$out" "d['config_kept']")" = "True" ] && pass "输出标明配置保留" || failcase "输出标明配置保留" "$out"
 
 echo "== 12. 卸载幂等 + 不误删别处"
@@ -156,10 +156,11 @@ has "$out" '"ok": true' && pass "重复卸载返回 ok" || failcase "重复卸�
 
 echo "== 13. --purge 连配置一起删"
 H7=$(newhome)
-HOME="$H7" "$DAV" install --skill-dir "$H7/a/skills/webdav" --no-path >/dev/null 2>&1
-mkdir -p "$H7/.config/dav" && printf '%s' '{"profiles":{}}' > "$H7/.config/dav/config.json"
-out=$(HOME="$H7" "$H7/a/skills/webdav/dav" uninstall --purge --skill-dir "$H7/a/skills/webdav" 2>/dev/null)
-[ ! -e "$H7/.config/dav" ] && pass "--purge 删除配置目录" || failcase "--purge 删除配置目录" "$out"
+SD7="$H7/a/skills/webdav"
+HOME="$H7" "$DAV" install --skill-dir "$SD7" --no-path >/dev/null 2>&1
+printf '%s' '{"profiles":{}}' > "$SD7/config.json"
+out=$(HOME="$H7" "$SD7/dav" uninstall --purge --skill-dir "$SD7" 2>/dev/null)
+[ ! -e "$SD7/config.json" ] && pass "--purge 删除技能目录内的配置" || failcase "--purge 删除配置" "$out"
 [ "$(json_get "$out" "d['config_removed']")" = "True" ] && pass "输出标明配置已删" || failcase "输出标明配置已删" "$out"
 
 echo "== 14. 目录守卫"

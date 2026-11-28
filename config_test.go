@@ -11,20 +11,14 @@ import (
 	"time"
 )
 
-// 把 HOME 指到临时目录，让 configPath() 落在里面。
+// 把配置目录指到临时目录，让 configPath() 落在里面。
+// 用 DAV_CONFIG_DIR 显式覆盖：配置默认跟随二进制所在的技能目录，不再读系统
+// 配置目录，因此不能靠改 HOME/XDG 来隔离（Windows 上尤其无效）。t.Setenv
+// 会自动恢复，测试结束不污染后续用例，也不碰用户真实配置。
 func withTempConfig(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	old := os.Getenv("HOME")
-	oldXDG := os.Getenv("XDG_CONFIG_HOME")
-	os.Setenv("HOME", dir)
-	os.Unsetenv("XDG_CONFIG_HOME")
-	t.Cleanup(func() {
-		os.Setenv("HOME", old)
-		if oldXDG != "" {
-			os.Setenv("XDG_CONFIG_HOME", oldXDG)
-		}
-	})
+	t.Setenv("DAV_CONFIG_DIR", dir)
 	return dir
 }
 
@@ -134,6 +128,62 @@ func TestConfigLockStaleTakeover(t *testing.T) {
 	lock.release()
 	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
 		t.Error("释放后锁文件应被删除")
+	}
+}
+
+// 陈旧锁的持有者若仍活着（pid 有效），不能被接管——否则两个进程会同时
+// 进入临界区，丢掉并发登录的账号。用当前进程 pid 模拟「持有者还活着」。
+func TestConfigLockNotStolenFromLiveProcess(t *testing.T) {
+	withTempConfig(t)
+	p, _ := configPath()
+	dir := filepath.Dir(p)
+	os.MkdirAll(dir, 0o700)
+	lockPath := filepath.Join(dir, ".lock")
+	// 写入当前进程 pid（一定存活），时间戳设成很旧
+	if err := os.WriteFile(lockPath, []byte(fmt.Sprintf("%d 0\n", os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * lockStaleAfter)
+	if err := os.Chtimes(lockPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	// 锁被活进程持有且已过期外观：acquire 应在 5 秒后放弃，而不是接管删锁。
+	// 为避免测试真等 5 秒，这里只验证接管路径没有把活进程的锁删掉：
+	// 调用一次后立即检查锁文件仍存在且内容未变。
+	done := make(chan struct{})
+	go func() {
+		_, _ = acquireConfigLock()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(8 * time.Second): // 持锁不放时最多等 5s + 余量
+		t.Fatal("acquireConfigLock 超时未返回")
+	}
+	content, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatalf("活进程的锁不应被删除: %v", err)
+	}
+	if !strings.HasPrefix(string(content), fmt.Sprintf("%d ", os.Getpid())) {
+		t.Errorf("锁内容被改写，疑似被接管: %q", content)
+	}
+}
+
+// configFilesIn 必须按指定目录定位，不能用当前二进制目录——
+// 多 agent 场景下从 A 卸载 B 时，purge 要删 B 的配置而非 A 的。
+func TestConfigFilesInUsesGivenDir(t *testing.T) {
+	wantDir := filepath.Join("some", "agent", "skills", "webdav")
+	files := configFilesIn(wantDir)
+	if len(files) != 2 {
+		t.Fatalf("应返回 config.json 与 .lock 两个路径，得到 %v", files)
+	}
+	if filepath.Base(files[0]) != "config.json" || filepath.Base(files[1]) != ".lock" {
+		t.Errorf("文件名不对: %v", files)
+	}
+	for _, f := range files {
+		if filepath.Dir(f) != wantDir {
+			t.Errorf("未按指定目录定位: %v", f)
+		}
 	}
 }
 

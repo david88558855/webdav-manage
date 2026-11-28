@@ -230,6 +230,35 @@ func TestSinglePathCommandsRejectExtraArgs(t *testing.T) {
 	}
 }
 
+// `--` 之后的参数必须原样作为位置参数，不能被当成全局选项或子命令 flag。
+// 否则名字恰好是 --timeout / --profile 的文件或远端路径无法操作。
+func TestDoubleDashProtectsPositionalArgs(t *testing.T) {
+	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Bool("dry-run", false, "")
+
+	// --timeout 在 -- 之后：应作为位置参数，不触发 --timeout 需要秒数的校验
+	_, _, _, _, pos, err := splitCommon(fs, []string{"--", "--timeout"})
+	if err != nil {
+		t.Fatalf("-- 之后的参数不应被当选项解析: %v", err)
+	}
+	if len(pos) != 1 || pos[0] != "--timeout" {
+		t.Errorf("位置参数应为 [--timeout]，得到 %v", pos)
+	}
+
+	// -- 之前的全局选项仍正常生效
+	profile, _, timeout, _, pos2, err := splitCommon(fs, []string{"--profile", "work", "--timeout", "30", "--", "--profile", "x.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile != "work" || timeout != 30 {
+		t.Errorf("-- 之前的全局选项解析错误: profile=%q timeout=%d", profile, timeout)
+	}
+	if len(pos2) != 2 || pos2[0] != "--profile" || pos2[1] != "x.md" {
+		t.Errorf("-- 之后应原样保留两个位置参数，得到 %v", pos2)
+	}
+}
+
 // -h / --help 是「查用法」，不该当成参数错误（退出码 2）。
 func TestSubcommandHelpIsNotAnError(t *testing.T) {
 	fs := flag.NewFlagSet("ls", flag.ContinueOnError)

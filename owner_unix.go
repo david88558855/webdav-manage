@@ -16,3 +16,12 @@ func ownedByCurrentUser(st os.FileInfo) bool {
 	}
 	return int(sys.Uid) == os.Getuid()
 }
+
+// processAlive 判断 pid 对应的进程是否还在（kill 信号 0 只探测不发送）。
+// 用于陈旧锁接管：持有者还活着就不抢锁。
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	return syscall.Kill(pid, 0) == nil
+}

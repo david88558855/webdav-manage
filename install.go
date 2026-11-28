@@ -260,16 +260,29 @@ func copyFileAtomic(src, dst string, perm os.FileMode) error {
 }
 
 // replaceFile 用临时文件替换目标文件。
-// Windows 上目标正被运行时 rename 会失败，这里给出可操作的提示而不是裸错误。
+// Windows 上目标正被运行时 rename 会失败，这里先把它改名备份再改名新文件，
+// 失败则回滚备份——绝不能「先删目标再改名」，否则两步之间出错会永久丢文件
+// （config.json 一丢就是全部账号凭证）。
 func replaceFile(tmp, dst string) error {
 	if err := os.Rename(tmp, dst); err == nil {
 		return nil
 	} else if runtime.GOOS == "windows" {
-		// Windows 允许删除正在运行的 exe（标记删除），再改名通常可行
-		if rmErr := os.Remove(dst); rmErr == nil || os.IsNotExist(rmErr) {
+		// 目标本来就不存在：没有需要保护的原文件，直接再试一次改名
+		if _, serr := os.Stat(dst); serr != nil && os.IsNotExist(serr) {
 			if err2 := os.Rename(tmp, dst); err2 == nil {
 				return nil
 			}
+		}
+		// 先把旧目标挪到备份名：rename 是原子的，不会留下「目标已删」的窗口
+		backup := dst + ".dav-backup"
+		os.Remove(backup) // 清掉上次的残留备份
+		if berr := os.Rename(dst, backup); berr == nil {
+			if err2 := os.Rename(tmp, dst); err2 == nil {
+				os.Remove(backup) // 新文件已就位，备份可删
+				return nil
+			}
+			// 新文件改名失败：把备份恢复回去，保证目标不丢
+			_ = os.Rename(backup, dst)
 		}
 		return newErr(CodeInternal, "替换文件失败: "+err.Error(),
 			"目标文件可能正被占用（Windows 上常见于正在运行的 dav），请关闭后重试；也可先执行 dav uninstall 再安装")
@@ -654,7 +667,8 @@ func cmdUninstall(args []string) error {
 						extra = append(extra, shimRemoved)
 					}
 					if *purge {
-						extra = append(extra, configDirPath())
+						// 按 --skill-dir 目标定位，不能用当前二进制目录
+						extra = append(extra, configFilesIn(dir)...)
 					}
 					return extra
 				}()...),
@@ -726,14 +740,21 @@ func cmdUninstall(args []string) error {
 	}
 
 	if *purge {
-		cfgDir := configDirPath()
-		if cfgDir != "" {
-			if err := os.RemoveAll(cfgDir); err != nil {
-				res["config_removed"] = false
-				res["config_error"] = err.Error()
-			} else {
-				res["config_removed"] = true
+		// 配置与技能同目录，只删本工具拥有的 config.json 与 .lock。
+		// 早期版本删的是独立系统配置目录，可以整目录 RemoveAll；现在技能目录里
+		// 还有 SKILL.md、二进制和用户可能放的其它文件，整目录删除会造成误伤。
+		purged := false
+		var purgeErr error
+		for _, f := range configFilesIn(dir) {
+			if err := os.Remove(f); err != nil && !os.IsNotExist(err) && purgeErr == nil {
+				purgeErr = err
+			} else if err == nil {
+				purged = true
 			}
+		}
+		res["config_removed"] = purged && purgeErr == nil
+		if purgeErr != nil {
+			res["config_error"] = purgeErr.Error()
 		}
 	}
 
@@ -1092,13 +1113,4 @@ func uniqDirs(dirs ...string) []string {
 		}
 	}
 	return out
-}
-
-// configDirPath 返回配置目录（不含文件名）。
-func configDirPath() string {
-	p, err := configPath()
-	if err != nil {
-		return ""
-	}
-	return filepath.Dir(p)
 }

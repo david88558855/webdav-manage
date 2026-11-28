@@ -215,14 +215,21 @@ var cmdHelps = map[string]string{
   dav base ..               # 回到上一层
   dav base /                # 直接回到服务器根
 `,
-	"logout": `dav logout
+	"logout": `dav logout [--all]
 
-退出登录：取消当前激活的账号，但不删除凭证，之后可随时 dav use 切回来。
+退出登录：取消账号的激活状态，但绝不删除账号资料与凭证，之后可随时 dav use 切回来。
 退出后处于「无账号状态」，所有需要联网的命令都会报 no_active_user，
 也不会自动切到别的账号。
 
+本工具是单账号登录模型——同一时刻只有一个账号处于登录态。因此：
+  dav logout        退出当前账号（凭证保留）
+  dav logout --all  退出所有账号的登录状态（效果同为清空激活，用于明确表达意图）
+
+退出 ≠ 删除：logout 只是断开，账号和凭证都还在；只有 dav remove 才真正删除。
+
 示例:
-  dav logout           # 退出，凭据保留
+  dav logout           # 退出当前账号，凭据保留
+  dav logout --all     # 退出全部账号的登录状态，凭据保留
   dav use <账号名>     # 重新激活
   dav remove <账号名>  # 真正删除（见 dav help remove）
 `,
@@ -258,13 +265,15 @@ var cmdHelps = map[string]string{
 
 不带参数：列出全部账号，并标出当前激活的是哪个。
 带参数：切换激活账号，之后所有命令都在该账号下执行。
+切换时原账号会自动退出登录状态（单账号登录模型，不会有两个同时激活），
+账号资料与凭证都保留，随时能切回去。
 
 注意：切换状态保存在本地配置，对所有进程生效。多个会话并行时，
 请各自设置环境变量 DAV_PROFILE=<账号名> 锁定，避免互相覆盖。
 
 示例:
   dav use              # 看有哪些账号、当前是哪个
-  dav use <账号名>     # 切过去
+  dav use <账号名>     # 切过去，旧账号自动退出登录态
 `,
 	"install": `dav install [选项]
 

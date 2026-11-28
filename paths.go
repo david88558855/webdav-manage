@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -153,18 +154,46 @@ type Config struct {
 	Profiles map[string]*Profile `json:"profiles"`
 }
 
+// configPath 返回账号配置文件路径。
+//
+// 配置与技能（二进制 + SKILL.md）同目录，让技能自包含：拷走整个目录，
+// 账号也跟着走；卸载不 purge 时配置原样留在技能目录，重装即可接着用。
+// 这样也彻底不碰系统配置目录（APPDATA / XDG_CONFIG_HOME）。
+//
+// 定位依据是「当前运行的二进制所在目录」，并解析符号链接——通过 PATH 里的
+// 命令入口（软链）调用时，要落到真实二进制所在的技能目录，而不是软链目录。
+//
+// DAV_CONFIG_DIR 是显式覆盖：供测试把配置隔离到临时目录，也方便高级用法
+// 指定位置。它一旦设置，优先于二进制目录。
 func configPath() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
+	if dir := strings.TrimSpace(os.Getenv("DAV_CONFIG_DIR")); dir != "" {
+		return filepath.Join(dir, "config.json"), nil
 	}
-	return filepath.Join(dir, "dav", "config.json"), nil
+	exe, err := os.Executable()
+	if err != nil {
+		return "", newErr(CodeInternal, "无法确定技能目录: "+err.Error(),
+			"可用 DAV_CONFIG_DIR 显式指定配置目录")
+	}
+	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+		exe = resolved
+	}
+	return filepath.Join(filepath.Dir(exe), "config.json"), nil
+}
+
+// configFilesIn 返回指定目录下 dav 拥有的两个配置文件（账号配置 + 并发锁）。
+// 卸载 --purge 必须用「目标技能目录」而不是「当前运行二进制所在目录」来定位，
+// 否则从 A 的二进制卸载 B 时会删掉 A 的账号、还留下 B 的凭证。
+func configFilesIn(dir string) []string {
+	if dir == "" {
+		return nil
+	}
+	return []string{filepath.Join(dir, "config.json"), filepath.Join(dir, ".lock")}
 }
 
 func loadConfig() (*Config, error) {
 	p, err := configPath()
 	if err != nil {
-		return nil, newErr(CodeInternal, "无法确定配置目录: "+err.Error(), "请检查 HOME / XDG_CONFIG_HOME 环境变量")
+		return nil, newErr(CodeInternal, "无法确定配置目录: "+err.Error(), "可用 DAV_CONFIG_DIR 显式指定配置目录")
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
@@ -216,6 +245,13 @@ func saveConfig(c *Config) error {
 		os.Remove(tmp)
 		return newErr(CodeInternal, "写入配置失败: "+err.Error(), "")
 	}
+	// 落盘再改名：rename 只保证「不会写坏」，不保证断电后内容还在。
+	// Sync 把数据真正刷到磁盘，避免突然断电丢了刚添加的账号。
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return newErr(CodeInternal, "写入配置失败: "+err.Error(), "")
+	}
 	if err := f.Close(); err != nil {
 		os.Remove(tmp)
 		return newErr(CodeInternal, "写入配置失败: "+err.Error(), "")
@@ -251,10 +287,24 @@ type configLock struct {
 	held bool
 }
 
+// parseLockContent 解析锁文件内容 " pid unix秒\n"。返回 (pid, 时间, 是否合法)。
+func parseLockContent(s string) (pid int, sec int64, ok bool) {
+	fields := strings.Fields(s)
+	if len(fields) != 2 {
+		return 0, 0, false
+	}
+	p, err1 := strconv.Atoi(fields[0])
+	t, err2 := strconv.ParseInt(fields[1], 10, 64)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return p, t, true
+}
+
 func acquireConfigLock() (*configLock, error) {
 	p, err := configPath()
 	if err != nil {
-		return nil, newErr(CodeInternal, "无法确定配置目录: "+err.Error(), "请检查 HOME / XDG_CONFIG_HOME 环境变量")
+		return nil, newErr(CodeInternal, "无法确定配置目录: "+err.Error(), "可用 DAV_CONFIG_DIR 显式指定配置目录")
 	}
 	dir := filepath.Dir(p)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -273,9 +323,29 @@ func acquireConfigLock() (*configLock, error) {
 		if !os.IsExist(err) {
 			return nil, newErr(CodeInternal, "创建配置锁失败: "+err.Error(), "")
 		}
-		// 锁已存在：可能是别人正在写，也可能是崩溃残留
+		// 锁已存在：可能是别人正在写，也可能是崩溃残留。
+		// 接管前先确认持有者确实已经不在了——避免误删正在工作的进程刚建的锁。
 		if st, serr := os.Stat(lockPath); serr == nil && time.Since(st.ModTime()) > lockStaleAfter {
-			_ = os.Remove(lockPath) // 陈旧锁，接管
+			content, _ := os.ReadFile(lockPath)
+			pid, _, parsed := parseLockContent(string(content))
+			if parsed && processAlive(pid) {
+				// 锁虽旧但持有者还活着：可能是长事务或系统时钟被调整过，
+				// 交给对方释放，不要接管。仍要检查 deadline，避免无限等待。
+				if time.Now().After(deadline) {
+					return nil, newErr(CodeInternal,
+						"配置正被另一个 dav 进程修改（等待 5 秒仍未释放）",
+						"若确认没有其他 dav 在运行，可删除锁文件后重试: "+lockPath)
+				}
+				time.Sleep(20 * time.Millisecond)
+				continue
+			}
+			// 再次确认：从判定陈旧到真正删除之间，锁可能已被别的进程接管。
+			// 比对内容与 mtime，不一致就退回循环重新判断，避免删掉别人的新锁。
+			st2, serr2 := os.Stat(lockPath)
+			content2, _ := os.ReadFile(lockPath)
+			if serr2 == nil && st2.ModTime().Equal(st.ModTime()) && string(content2) == string(content) {
+				_ = os.Remove(lockPath) // 陈旧锁，接管
+			}
 			continue
 		}
 		if time.Now().After(deadline) {

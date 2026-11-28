@@ -6,6 +6,11 @@ DAV=${DAV:-/tmp/dav}
 URL=${URL:-http://127.0.0.1:18080/dav/}
 WDUSER=${WDUSER:-tester}
 WDPASS=${WDPASS:-testpw}
+# 配置默认跟随二进制所在的技能目录。这里显式指到测试专用目录，
+# 既隔离用例、又不碰使用者真实配置（Windows/Linux 行为一致）。
+CFGDIR=${DAV_CONFIG_DIR:-$(cd "$(dirname "$DAV")" && pwd)/.dav-e2e-config}
+export DAV_CONFIG_DIR="$CFGDIR"
+CFG="$CFGDIR/config.json"
 OK=0
 BAD=0
 FAILED_CASES=()
@@ -42,7 +47,7 @@ expect_code() {
 }
 
 echo "== 0. 清理环境"
-rm -rf "$HOME/.config/dav"
+rm -rf "$CFGDIR"
 $DAV logout >/dev/null 2>&1
 
 echo "== 1. 登录"
@@ -170,7 +175,7 @@ expect_code "无激活账号时报 no_active_user" "no_active_user" $DAV ls
 echo "== 10. 同一地址不同用户：必须各占一个账号名，不能互相覆盖"
 # 这是曾经的真实缺陷：默认账号名只取主机名，换个用户登录会静默顶掉前一个账号。
 # 这里用同一个 URL、不同身份（换用户或换工作根）反复登录来验证。
-rm -f "$HOME/.config/dav/config.json" 2>/dev/null
+rm -f "$CFG" 2>/dev/null
 echo "$WDPASS" | $DAV login "$URL" --user "$WDUSER" --password-stdin >/tmp/_o.txt 2>/dev/null
 N1=$(grep -o '"profile": "[^"]*"' /tmp/_o.txt | head -1 | sed 's/.*: "//;s/"$//')
 [ -n "$N1" ] && pass "首次登录得到账号名 $N1" || failcase "首次登录得到账号名" "$(cat /tmp/_o.txt)"
@@ -222,7 +227,7 @@ grep -q '服务器 + 用户 + 工作根' /tmp/_o.txt && pass "use 提示区分�
 # 同一个「服务器+用户」有两个工作根时，两条的 label 必须不同，否则无法区分。
 # 这段自成一体：清空配置后建 root-a（工作根 /）和 multi-root（工作根 /multi），
 # 两者同服务器同用户、只有工作根不同，正好检验 label 是否足以区分。
-rm -f "$HOME/.config/dav/config.json" 2>/dev/null
+rm -f "$CFG" 2>/dev/null
 echo "$WDPASS" | $DAV login "$URL" --user "$WDUSER" --password-stdin --name root-a >/tmp/_o.txt 2>/dev/null
 grep -q '"profile": "root-a"' /tmp/_o.txt && pass "准备根工作根账号 root-a" \
   || { failcase "准备根工作根账号 root-a"; cat /tmp/_o.txt; }
@@ -269,10 +274,10 @@ else
 fi
 $DAV remove tmpuser >/dev/null 2>&1
 
-rm -f "$HOME/.config/dav/config.json" 2>/dev/null
+rm -f "$CFG" 2>/dev/null
 
 echo "== 12. dav list：与 use 的账号视图一致，且不改变状态 =="
-rm -f "$HOME/.config/dav/config.json" 2>/dev/null
+rm -f "$CFG" 2>/dev/null
 echo "$WDPASS" | $DAV login "$URL" --user "$WDUSER" --password-stdin --name la >/dev/null 2>&1
 $DAV mkdir lsub >/dev/null 2>&1
 echo "$WDPASS" | $DAV login "${URL%/}/lsub/" --user "$WDUSER" --password-stdin --name lb >/dev/null 2>&1
@@ -317,7 +322,7 @@ grep -q '"count": 2' /tmp/_l.txt && pass "退出后 list 仍列出全部账号" 
 $DAV use la >/dev/null 2>&1
 expect_ok "清理 lsub 目录" $DAV rmdir lsub --recursive
 $DAV remove la lb >/dev/null 2>&1
-rm -f "$HOME/.config/dav/config.json" 2>/dev/null
+rm -f "$CFG" 2>/dev/null
 
 echo "== 13. 本轮审查修复的行为回归 =="
 # 上一节清空了配置，这里重新登录一个可用账号
@@ -355,7 +360,7 @@ $DAV ls dup >/tmp/_o.txt 2>/dev/null
 expect_ok "清理 dup" $DAV rmdir dup --recursive
 
 # 并发的 login 不能丢账号（曾经 8 并发稳定丢 1 个）
-rm -f "$HOME/.config/dav/config.json" 2>/dev/null
+rm -f "$CFG" 2>/dev/null
 for i in 1 2 3 4 5 6 7 8; do
   ( echo "$WDPASS" | $DAV login "$URL" --user "$WDUSER" --password-stdin --name c$i >/dev/null 2>&1 ) &
 done
@@ -364,18 +369,18 @@ $DAV list >/tmp/_o.txt 2>/dev/null
 CNT=$(python3 -c 'import json;print(json.load(open("/tmp/_o.txt"))["data"]["count"])')
 [ "$CNT" = "8" ] && pass "8 个并发 login 全部保留（count=8）" \
   || { failcase "8 个并发 login 全部保留" "count=$CNT"; python3 -c 'import json;print([a["name"] for a in json.load(open("/tmp/_o.txt"))["data"]["accounts"]])'; }
-rm -f "$HOME/.config/dav/config.json" 2>/dev/null
+rm -f "$CFG" 2>/dev/null
 
 # 配置里出现 null 账号时不能崩溃
-mkdir -p "$HOME/.config/dav"
-printf '{"current":"gone","profiles":{"gone":null}}' > "$HOME/.config/dav/config.json"
+mkdir -p "$CFGDIR"
+printf '{"current":"gone","profiles":{"gone":null}}' > "$CFG"
 $DAV list >/tmp/_o.txt 2>/tmp/_e.txt
 if grep -q panic /tmp/_e.txt; then
   failcase "配置含 null 账号时不 panic" "$(head -3 /tmp/_e.txt)"
 else
   pass "配置含 null 账号时不 panic"
 fi
-rm -f "$HOME/.config/dav/config.json" 2>/dev/null
+rm -f "$CFG" 2>/dev/null
 
 echo "== 14. 收尾清理"
 expect_ok "重新登录" bash -c "echo '$WDPASS' | $DAV login $URL --user $WDUSER --password-stdin --name t1"

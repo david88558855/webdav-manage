@@ -504,15 +504,23 @@ func readAllStdin() (string, error) {
 
 // cmdLogout 只「取消激活」：清空当前账号，凭证原样保留，随时可以 use 回来。
 // 真正的删除是 cmdRemove，两者刻意分开。
+//
+// 本工具是「单激活账号」模型：同一时刻最多一个账号处于登录态。因此
+// `logout`（退出当前）与 `logout --all`（退出所有）在效果上都归结为清空
+// current，但语义分开——调用方可以明确表达意图，输出也会说清退了谁。
+// 两者都绝不删除凭证。
 func cmdLogout(args []string) error {
+	fs := flag.NewFlagSet("logout", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	all := fs.Bool("all", false, "退出所有账号的登录状态（凭证保留）")
 	// 剥离全局选项，避免 `dav --profile x logout` 被当成「退出指定账号」
-	_, _, _, _, rest, perr := parseCommon(args)
+	_, _, _, _, rest, perr := splitCommon(fs, args)
 	if perr != nil {
 		return perr
 	}
 	if len(rest) > 0 {
-		return usageErr("logout 不接受账号名，它只取消当前激活的账号",
-			"要删除某个账号及其凭证，请用: dav remove "+rest[0])
+		return usageErr("logout 不接受账号名，它只取消激活状态",
+			"退出全部请用 dav logout --all；要删除某个账号及其凭证，请用: dav remove "+rest[0])
 	}
 	cfg, err := loadConfig()
 	if err != nil {
@@ -526,7 +534,8 @@ func cmdLogout(args []string) error {
 			"deactivated": nil,
 			"active":      nil,
 			"accounts":    profileNames(cfg),
-			"message":     "当前本就未激活任何账号，无需操作",
+			"all":         *all,
+			"message":     "当前本就没有任何账号处于登录状态，无需操作",
 		})
 		return nil
 	}
@@ -537,12 +546,19 @@ func cmdLogout(args []string) error {
 	}); err != nil {
 		return err
 	}
-	emit(map[string]any{
+	res := map[string]any{
 		"deactivated": prev,
 		"active":      nil,
 		"accounts":    profileNames(cfg),
-		"message":     "已退出登录，凭证仍保留（未被删除）。重新启用请执行: dav use " + prev,
-	})
+		"all":         *all,
+	}
+	if *all {
+		res["message"] = fmt.Sprintf("已退出全部 %d 个账号的登录状态，所有账号均变为未激活；账号资料与凭证完整保留，可用 dav use <名字> 重新登录",
+			len(cfg.Profiles))
+	} else {
+		res["message"] = "已退出登录，凭证仍保留（未被删除）。重新启用请执行: dav use " + prev
+	}
+	emit(res)
 	return nil
 }
 
@@ -644,12 +660,22 @@ func buildAccountRows(cfg *Config) []accountRow {
 	return rows
 }
 
+// loginStatus 返回当前登录状态的账号名；没有任何账号登录时返回「无」。
+// 这是给人看的明确字段（login_status），与给 AI 判断用的 active 字段分开：
+// active 保持「账号名 / null」不变，避免破坏已有的 null 判断契约。
+func loginStatus(cfg *Config) string {
+	if cfg.Current == "" {
+		return "无"
+	}
+	return cfg.Current
+}
+
 // activeSummary 描述当前激活账号，用于 message 字段。
 func activeSummary(cfg *Config) (active any, msg string) {
 	if cfg.Current == "" {
-		return nil, "当前无激活账号。用 dav use <名字> 激活其中一个"
+		return nil, "当前登录状态：无。用 dav use <名字> 登录其中一个"
 	}
-	msg = "当前激活账号: " + cfg.Current
+	msg = "当前登录状态：" + cfg.Current
 	if p, ok := cfg.Profiles[cfg.Current]; ok {
 		msg += "（" + profileLabel(p) + "，工作根 " + p.Root + "）"
 	}
@@ -679,15 +705,16 @@ func cmdList(args []string) error {
 	rows := buildAccountRows(cfg)
 	active, msg := activeSummary(cfg)
 	if len(rows) == 0 {
-		msg = "本地还没有任何已保存的账号"
+		msg = "本地还没有任何已保存的账号，当前登录状态：无"
 	}
 	emit(map[string]any{
-		"active":      active,
-		"count":       len(rows),
-		"accounts":    rows,
-		"config_file": configPathForDisplay(),
-		"message":     msg,
-		"hint":        "这里列的是本地保存的账号；要列远端目录请用 dav ls。每条按「服务器 + 用户 + 工作根」区分账号",
+		"active":       active,
+		"login_status": loginStatus(cfg), // 账号名或「无」，给人直接读
+		"count":        len(rows),
+		"accounts":     rows,
+		"config_file":  configPathForDisplay(),
+		"message":      msg,
+		"hint":         "这里列的是本地保存的账号；要列远端目录请用 dav ls。每条按「服务器 + 用户 + 工作根」区分账号",
 		"next_step": func() string {
 			if len(rows) == 0 {
 				return "用 dav login <地址> --user <用户名> --password-stdin 添加第一个账号"
@@ -722,11 +749,12 @@ func cmdUse(args []string) error {
 		rows := buildAccountRows(cfg)
 		active, msg := activeSummary(cfg)
 		emit(map[string]any{
-			"active":   active,
-			"count":    len(rows),
-			"accounts": rows,
-			"message":  msg,
-			"hint":     "每条按「服务器 + 用户 + 工作根」区分账号。同一地址的不同用户是不同账号，凭证各自独立",
+			"active":       active,
+			"login_status": loginStatus(cfg), // 账号名或「无」，与 list 保持一致
+			"count":        len(rows),
+			"accounts":     rows,
+			"message":      msg,
+			"hint":         "每条按「服务器 + 用户 + 工作根」区分账号。同一地址的不同用户是不同账号，凭证各自独立",
 		})
 		return nil
 	}
@@ -764,6 +792,11 @@ func cmdUse(args []string) error {
 	}
 	if prev != "" && prev != name {
 		res["previous"] = prev
+		// 明确告诉调用方：切换即把旧账号从登录态退出（凭证保留），
+		// 不会出现两个账号同时激活的状态。
+		res["previous_deactivated"] = prev
+		res["message"] = fmt.Sprintf("已从 %s 切换到 %s；%s 已自动退出登录状态（资料与凭证保留），后续所有命令只在 %s 下执行",
+			prev, name, prev, name)
 	}
 	emit(res)
 	return nil
@@ -1643,8 +1676,21 @@ func parseFlagSet(fs *flag.FlagSet, args []string) ([]string, error) {
 }
 
 // splitCommon 先剥离全局选项，再把剩余参数交给子命令 flag 解析。
+//
+// `--` 之后的参数一律是位置参数，不参与任何选项解析：这样名字恰好是
+// --timeout / --profile 的文件或远端路径才能被正常操作。做法是先定位 `--`，
+// 只对前段做选项解析，后段原样接到位置参数末尾。
 func splitCommon(fs *flag.FlagSet, args []string) (string, bool, int, bool, []string, error) {
-	profile, allowOutside, timeout, verbose, rest, err := parseCommon(args)
+	head := args
+	var tail []string
+	for i, a := range args {
+		if a == "--" {
+			head = args[:i]
+			tail = args[i+1:]
+			break
+		}
+	}
+	profile, allowOutside, timeout, verbose, rest, err := parseCommon(head)
 	if err != nil {
 		return "", false, 0, false, nil, err
 	}
@@ -1662,7 +1708,7 @@ func splitCommon(fs *flag.FlagSet, args []string) (string, bool, int, bool, []st
 		}
 		return "", false, 0, false, nil, usageErr(err.Error(), "执行 dav help "+fs.Name()+" 查看可用参数")
 	}
-	return profile, allowOutside, timeout, verbose, p.pos, nil
+	return profile, allowOutside, timeout, verbose, append(p.pos, tail...), nil
 }
 
 func firstOr(s []string, d string) string {
